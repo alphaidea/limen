@@ -122,7 +122,7 @@ func readItemProperties(meta []byte, allowAuxiliaryTransforms bool) (propertyTab
 		return table, false
 	}
 	count := binary.BigEndian.Uint32(associations[4:])
-	if count == 0 || count > 256 {
+	if count == 0 || count > maxLargeHEICItems {
 		return table, false
 	}
 	table.itemID = id

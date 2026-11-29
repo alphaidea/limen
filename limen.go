@@ -146,6 +146,11 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 		if err != nil {
 			return nil, "", err
 		}
+		if settings.allowsWebP(input) {
+			if candidate := gifcodec.AnimatedWebP(input, len(output)); candidate != nil {
+				return candidate, WebP, nil
+			}
+		}
 		return output, GIF, nil
 	}
 	if svgcodec.IsSVG(input) {
