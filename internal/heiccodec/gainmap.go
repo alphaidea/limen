@@ -40,7 +40,7 @@ func itemReferences(data []byte) ([]itemReference, bool) {
 			return nil, false
 		}
 		count := int(binary.BigEndian.Uint16(p[width:]))
-		if count == 0 || count > 256 || len(p) != width+2+width*count {
+		if count == 0 || count > maxLargeHEICItems || len(p) != width+2+width*count {
 			return nil, false
 		}
 		switch kind {
@@ -67,12 +67,12 @@ func readItemTypes(data []byte) map[uint32]string {
 	count := int(binary.BigEndian.Uint16(data[4:6]))
 	start := 6
 	if data[0] == 1 {
-		if len(data) < 8 || binary.BigEndian.Uint32(data[4:8]) > 256 {
+		if len(data) < 8 || binary.BigEndian.Uint32(data[4:8]) > maxLargeHEICItems {
 			return nil
 		}
 		count, start = int(binary.BigEndian.Uint32(data[4:8])), 8
 	}
-	if count == 0 || count > 256 {
+	if count == 0 || count > maxLargeHEICItems {
 		return nil
 	}
 	items := make(map[uint32]string, count)

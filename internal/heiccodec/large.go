@@ -7,8 +7,11 @@ import (
 	"github.com/gen2brain/h265/heic"
 )
 
-const maxLargeHEICPixels = 50_000_000
-const maxLargeHEICCodedPixels = 64_000_000
+const maxLargeHEICPixels = 63_000_000
+
+// Edge tiles can extend beyond the displayed canvas in both dimensions.
+const maxLargeHEICCodedPixels = 80_000_000
+const maxLargeHEICItems = 512
 
 func itemDimensions(table propertyTable, id uint32) (width, height uint64) {
 	for _, index := range table.items[id] {

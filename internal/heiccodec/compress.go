@@ -303,11 +303,15 @@ func browserPrimaryPNG(input []byte, preserveMetadata bool) (BrowserStill, bool)
 	}
 	reader := bytes.NewReader(input)
 	config, err := heic.DecodeConfig(reader)
-	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxCompressionPixels/config.Height {
+	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxLargeHEICPixels/config.Height {
 		return still, false
 	}
+	pixelLimit := maxCompressionPixels
+	if config.Width > pixelLimit/config.Height {
+		pixelLimit = maxLargeHEICPixels
+	}
 	reader.Reset(input)
-	pixels, colour, err := heic.DecodeColor(reader, heic.Options{AutoRotate: true, FrameSizeLimit: maxCompressionPixels, Threads: 2})
+	pixels, colour, err := heic.DecodeColor(reader, heic.Options{AutoRotate: true, FrameSizeLimit: pixelLimit, Threads: 2})
 	if err != nil {
 		return still, false
 	}

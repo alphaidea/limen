@@ -57,7 +57,7 @@ func readItemExtents(data []byte, mdat, idat boxSpan) []itemExtent {
 	count := int(binary.BigEndian.Uint16(data[6:]))
 	entrySize := 6 + 2*int(version) + baseSize + offsetSize + lengthSize
 	data = data[8:]
-	if count == 0 || count > 256 || len(data) != count*entrySize {
+	if count == 0 || count > maxLargeHEICItems || len(data) != count*entrySize {
 		return nil
 	}
 	read := func(p []byte, n int) uint64 {
