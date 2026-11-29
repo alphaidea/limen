@@ -179,7 +179,7 @@ func compressAnimation(input []byte, options Options) ([]byte, error) {
 		}
 		// A separate decoder verifies each reconstructed frame before admission.
 		verified, err := png.Decode(bytes.NewReader(candidate))
-		if err != nil || !equivalentPNG(decoded, verified, 0) {
+		if err != nil || !samePNGSamples(decoded, verified, options.StrictSamples) {
 			return nil, errors.New("limen: APNG frame verification failed")
 		}
 		_, _, stream := imageData(candidate)

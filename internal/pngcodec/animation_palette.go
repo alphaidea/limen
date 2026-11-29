@@ -82,7 +82,7 @@ func (a *animation) palettedCandidate(palette color.Palette, options Options) []
 			data = recompressWithZopfli(data)
 		}
 		verified, err := png.Decode(bytes.NewReader(data))
-		if err != nil || !equivalentPNG(decoded, verified, 0) {
+		if err != nil || !samePNGSamples(decoded, verified, options.StrictSamples) {
 			return nil
 		}
 		_, _, stream := imageData(data)

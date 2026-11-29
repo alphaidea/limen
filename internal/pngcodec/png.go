@@ -14,6 +14,11 @@ import (
 
 const pngSignature = "\x89PNG\r\n\x1a\n"
 
+// IsPNG reports whether data starts with the PNG signature.
+func IsPNG(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(pngSignature))
+}
+
 type pngLayout struct {
 	depth           byte
 	beforePixels    []byte
@@ -27,7 +32,7 @@ type pngLayout struct {
 
 func inspectPNG(data []byte, options Options) (pngLayout, error) {
 	layout := pngLayout{sdr: true, fallback: data}
-	if !bytes.HasPrefix(data, []byte(pngSignature)) {
+	if !IsPNG(data) {
 		return layout, errors.New("limen: unsupported image format")
 	}
 	var header, pixels, pastPixels, profile bool
@@ -104,10 +109,10 @@ func inspectPNG(data []byte, options Options) (pngLayout, error) {
 		}
 		if metadata {
 			descriptive := kind == "tEXt" || kind == "iTXt" || kind == "zTXt"
-			if !descriptive {
+			if !descriptive || options.PreserveDescriptiveMetadata {
 				layout.displayMetadata = true
 			}
-			if descriptive && !options.PreserveMetadata {
+			if descriptive && !options.PreserveMetadata && !options.PreserveDescriptiveMetadata {
 				chunkEnd := len(data) - len(rest)
 				stripped = append(stripped, data[segmentStart:chunkEnd-len(chunk)]...)
 				segmentStart = chunkEnd
@@ -370,18 +375,22 @@ func abs(value int) int {
 }
 
 func equivalentPNG(original, candidate image.Image, tolerance uint8) bool {
+	if tolerance > 0 {
+		return original.Bounds() == candidate.Bounds() && checkQuantisation(original, candidate, tolerance)
+	}
+	return samePNGSamples(original, candidate, false)
+}
+
+func samePNGSamples(original, candidate image.Image, strict bool) bool {
 	bounds := original.Bounds()
 	if bounds != candidate.Bounds() {
 		return false
-	}
-	if tolerance > 0 {
-		return checkQuantisation(original, candidate, tolerance)
 	}
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
 			a := straightPixel(original, x, y)
 			b := straightPixel(candidate, x, y)
-			if a.A != b.A || (a.A != 0 && a != b) {
+			if a.A != b.A || (strict || a.A != 0) && a != b {
 				return false
 			}
 		}
