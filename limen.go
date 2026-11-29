@@ -41,18 +41,21 @@ func WebPQualityCheck(check func(original, candidate []byte) bool) Option {
 type Option func(*options)
 
 type options struct {
-	browserImage     bool
-	keepFormat       bool
-	svgStandalone    bool
-	heicQualityCheck func([]byte, []byte) bool
-	avifQualityCheck func([]byte, []byte) bool
-	jxlQualityCheck  func(original, candidate []byte) bool
-	webpQualityCheck func(original, candidate []byte) bool
-	nearLosslessPNG  bool
-	preserveMetadata bool
-	zopfli           bool
-	jpegQualityCheck func(original, candidate []byte) bool
-	pngQualityCheck  func(original, candidate []byte) bool
+	browserImage              bool
+	optimisationLimits        OptimisationLimits
+	keepFormat                bool
+	svgStandalone             bool
+	heicQualityCheck          func([]byte, []byte) bool
+	avifQualityCheck          func([]byte, []byte) bool
+	jxlQualityCheck           func(original, candidate []byte) bool
+	webpQualityCheck          func(original, candidate []byte) bool
+	nearLosslessPNG           bool
+	preserveMetadata          bool
+	preservePNGAndGIFMetadata bool
+	strictPNGSamples          bool
+	zopfli                    bool
+	jpegQualityCheck          func(original, candidate []byte) bool
+	pngQualityCheck           func(original, candidate []byte) bool
 }
 
 // KeepFormat restricts compression to the input format.
@@ -63,6 +66,19 @@ func KeepFormat() Option {
 // PreserveMetadata retains metadata that compression would otherwise remove.
 func PreserveMetadata() Option {
 	return func(settings *options) { settings.preserveMetadata = true }
+}
+
+// PreservePNGAndGIFMetadata retains PNG and GIF metadata. Inputs with metadata
+// that WebP conversion would discard stay in their original format.
+func PreservePNGAndGIFMetadata() Option {
+	return func(settings *options) { settings.preservePNGAndGIFMetadata = true }
+}
+
+// StrictPNGSamples preserves all decoded PNG and APNG samples, including RGB
+// values of fully transparent pixels, at their original precision. It takes
+// precedence over PNG near-lossless and quality-check options.
+func StrictPNGSamples() Option {
+	return func(settings *options) { settings.strictPNGSamples = true }
 }
 
 // ExperimentalNearLosslessPNG enables colour quantisation for 8-bit SDR PNGs.
@@ -108,7 +124,12 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			opt(&settings)
 		}
 	}
-	if len(input) >= 2 && string(input[:2]) == "BM" {
+	format, err := DetectFormat(input)
+	if err != nil {
+		return nil, "", err
+	}
+	switch format {
+	case BMP:
 		out, webp, err := bmpcodec.Compress(input, settings.keepFormat, settings.preserveMetadata)
 		if err != nil {
 			return nil, "", err
@@ -117,15 +138,13 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			return out, WebP, nil
 		}
 		return out, BMP, nil
-	}
-	if icocodec.IsICO(input) {
+	case ICO:
 		output, err := icocodec.Compress(input, settings.preserveMetadata, settings.zopfli)
 		if err != nil {
 			return nil, "", err
 		}
 		return output, ICO, nil
-	}
-	if tiffcodec.IsTIFF(input) {
+	case TIFF:
 		if settings.browserImage {
 			return settings.convertBrowserTIFF(input)
 		}
@@ -137,8 +156,14 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			return nil, "", err
 		}
 		return output, TIFF, nil
-	}
-	if len(input) >= 6 && (string(input[:6]) == "GIF87a" || string(input[:6]) == "GIF89a") {
+	case GIF:
+		metadata, err := settings.inspectGIF(input)
+		if err != nil {
+			return nil, "", err
+		}
+		if settings.preservePNGAndGIFMetadata && metadata {
+			settings.preserveMetadata = true
+		}
 		if candidate := settings.webPCandidate(input, gifcodec.WebPSource); candidate != nil {
 			return candidate, WebP, nil
 		}
@@ -152,15 +177,13 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			}
 		}
 		return output, GIF, nil
-	}
-	if svgcodec.IsSVG(input) {
+	case SVG:
 		output, err := svgcodec.CompressWithOptions(input, settings.svgStandalone)
 		if err != nil {
 			return nil, "", err
 		}
 		return output, SVG, nil
-	}
-	if heiccodec.IsHEIC(input) {
+	case HEIC:
 		if settings.browserImage {
 			return settings.convertBrowserHEIC(input, HEIC)
 		}
@@ -172,15 +195,13 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			return nil, "", err
 		}
 		return output, HEIC, nil
-	}
-	if avifcodec.IsAVIF(input) {
+	case AVIF:
 		output, err := avifcodec.Compress(input, settings.preserveMetadata, settings.avifQualityCheck)
 		if err != nil {
 			return nil, "", err
 		}
 		return output, AVIF, nil
-	}
-	if jxlcodec.IsJPEGXL(input) {
+	case JPEGXL:
 		if settings.browserImage {
 			return settings.convertBrowserJPEGXL(input)
 		}
@@ -189,25 +210,25 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			return nil, "", err
 		}
 		return output, JPEGXL, nil
-	}
-	// Generic HEIF does not imply HEVC. Preserve all items and presentation
-	// properties until the actual codec and complete rendering can be verified.
-	if heiccodec.IsHEIF(input) {
+	case HEIF:
+		// A generic HEIF brand does not imply HEVC.
 		if settings.browserImage {
 			return settings.convertBrowserHEIC(input, HEIF)
 		}
 		return input, HEIF, nil
-	}
-
-	if len(input) >= 12 && string(input[:4]) == "RIFF" && string(input[8:12]) == "WEBP" {
+	case WebP:
+		if err := settings.checkPixelLimit(input); err != nil {
+			return nil, "", err
+		}
 		output, err := webpcodec.Compress(input, settings.webpQualityCheck)
 		if err != nil {
 			return nil, "", err
 		}
 		return output, WebP, nil
-	}
-
-	if len(input) >= 2 && input[0] == 0xff && input[1] == 0xd8 {
+	case JPEG:
+		if err := settings.checkPixelLimit(input); err != nil {
+			return nil, "", err
+		}
 		if candidate := settings.webPCandidate(input, jpegcodec.WebPSource); candidate != nil {
 			return candidate, WebP, nil
 		}
@@ -216,21 +237,28 @@ func Compress(input []byte, opts ...Option) ([]byte, Format, error) {
 			return nil, "", err
 		}
 		return output, JPEG, nil
+	case PNG:
+		if err := settings.checkPixelLimit(input); err != nil {
+			return nil, "", err
+		}
+		output, webp, err := pngcodec.CompressPreferred(input, pngcodec.Options{
+			NearLossless:                settings.nearLosslessPNG,
+			PreserveMetadata:            settings.preserveMetadata,
+			PreserveDescriptiveMetadata: settings.preservePNGAndGIFMetadata,
+			StrictSamples:               settings.strictPNGSamples,
+			Zopfli:                      settings.zopfli,
+			QualityCheck:                settings.pngQualityCheck,
+		}, settings.allowsWebP(input))
+		if err != nil {
+			return nil, "", err
+		}
+		if webp {
+			return output, WebP, nil
+		}
+		return output, PNG, nil
+	default:
+		return nil, "", ErrUnsupportedFormat
 	}
-
-	output, webp, err := pngcodec.CompressPreferred(input, pngcodec.Options{
-		NearLossless:     settings.nearLosslessPNG,
-		PreserveMetadata: settings.preserveMetadata,
-		Zopfli:           settings.zopfli,
-		QualityCheck:     settings.pngQualityCheck,
-	}, settings.allowsWebP(input))
-	if err != nil {
-		return nil, "", err
-	}
-	if webp {
-		return output, WebP, nil
-	}
-	return output, PNG, nil
 }
 
 func (settings options) allowsWebP(input []byte) bool {

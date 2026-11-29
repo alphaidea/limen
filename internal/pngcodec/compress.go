@@ -9,15 +9,18 @@ import (
 	"image/png"
 
 	"github.com/alphaidea/limen/internal/webpcodec"
+	"golang.org/x/image/webp"
 )
 
 const maxPixels = 25_000_000
 
 type Options struct {
-	NearLossless     bool
-	PreserveMetadata bool
-	Zopfli           bool
-	QualityCheck     func(original, candidate []byte) bool
+	NearLossless                bool
+	PreserveMetadata            bool
+	PreserveDescriptiveMetadata bool
+	StrictSamples               bool
+	Zopfli                      bool
+	QualityCheck                func(original, candidate []byte) bool
 }
 
 // Compress finds a smaller PNG within the selected error limits.
@@ -40,6 +43,7 @@ func CompressPreferred(input []byte, options Options, preferWebP bool) ([]byte, 
 		return nil, false, errors.New("limen: PNG exceeds pixel limit")
 	}
 	if layout.animated {
+		options.PreserveMetadata = options.PreserveMetadata || options.PreserveDescriptiveMetadata
 		output, err := compressAnimation(input, options)
 		return output, false, err
 	}
@@ -49,7 +53,12 @@ func CompressPreferred(input []byte, options Options, preferWebP bool) ([]byte, 
 	}
 	if preferWebP && !options.PreserveMetadata && layout.depth <= 8 && !layout.displayMetadata {
 		if candidate, _ := webpcodec.Encode(original, len(input)); candidate != nil {
-			return candidate, true, nil
+			if !options.StrictSamples {
+				return candidate, true, nil
+			}
+			if decoded, err := webp.Decode(bytes.NewReader(candidate)); err == nil && samePNGSamples(original, decoded, true) {
+				return candidate, true, nil
+			}
 		}
 	}
 	output, err := compressStatic(input, options, layout, original)
@@ -80,7 +89,7 @@ func compressStatic(input []byte, options Options, layout pngLayout, original im
 		if err != nil {
 			return fmt.Errorf("limen: decode PNG candidate: %w", err)
 		}
-		if equivalentPNG(original, decoded, tolerance) {
+		if (options.StrictSamples && samePNGSamples(original, decoded, true)) || (!options.StrictSamples && equivalentPNG(original, decoded, tolerance)) {
 			if tolerance != 0 && options.QualityCheck != nil && !options.QualityCheck(input, data) {
 				return nil
 			}
@@ -92,14 +101,16 @@ func compressStatic(input []byte, options Options, layout pngLayout, original im
 	if err := consider(original, 0); err != nil {
 		return nil, err
 	}
-	if normalised := normaliseTransparentPixels(original); normalised != nil {
-		if err := consider(normalised, 0); err != nil {
-			return nil, err
+	if !options.StrictSamples {
+		if normalised := normaliseTransparentPixels(original); normalised != nil {
+			if err := consider(normalised, 0); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if layout.depth <= 8 {
 		// Bound the cost of the experimental histogram and candidate search.
-		experimental := (options.NearLossless || options.QualityCheck != nil) && layout.sdr &&
+		experimental := !options.StrictSamples && (options.NearLossless || options.QualityCheck != nil) && layout.sdr &&
 			original.Bounds().Dx() >= 11 && original.Bounds().Dy() >= 11 && original.Bounds().Dx()*original.Bounds().Dy() <= 4_000_000
 		if err := searchPalettes(original, experimental, consider); err != nil {
 			return nil, err
